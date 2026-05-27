@@ -115,25 +115,25 @@ let shortRedNoteChance = 0.008;
 let hoimiNoteChance = 0.24;
 let hitSounds = [];
 let hitSoundIndex = 0;
-let hitSoundPath = 'assets/攻撃.wav';
+let hitSoundPath = 'assets/attack.wav';
 let criticalSounds = [];
 let criticalSoundIndex = 0;
-let criticalSoundPath = 'assets/急所.wav';
+let criticalSoundPath = 'assets/critical-hit.wav';
 let magicSounds = [];
 let magicSoundIndex = 0;
-let magicSoundPath = 'assets/魔法.wav';
+let magicSoundPath = 'assets/magic.wav';
 let bousouMagicSounds = [];
 let bousouMagicSoundIndex = 0;
-let bousouMagicSoundPath = 'assets/暴走魔法.wav';
+let bousouMagicSoundPath = 'assets/berserk-magic.wav';
 let damageSounds = [];
 let damageSoundIndex = 0;
-let damageSoundPath = 'assets/ダメージ.wav';
+let damageSoundPath = 'assets/damage.wav';
 let clickSounds = [];
 let clickSoundIndex = 0;
-let clickSoundPath = 'assets/クリック.wav';
+let clickSoundPath = 'assets/click.wav';
 let countSounds = [];
 let countSoundIndex = 0;
-let countSoundPath = 'assets/カウント.wav';
+let countSoundPath = 'assets/count.wav';
 let maxHitParticles = 54;
 let maxMeterParticles = 18;
 let maxMeraShots = 3;
@@ -216,8 +216,8 @@ function onYouTubeIframeAPIReady() {
 }
 
 function preload() {
-  bgImage = loadImage('40th.jpg');
-  endingImage = loadImage('assets/fin.jpg', function () {}, function () {
+  bgImage = loadImage('anniversary.jpg');
+  endingImage = loadImage('assets/ending.jpg', function () {}, function () {
     endingImage = null;
   });
 }

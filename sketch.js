@@ -42,6 +42,8 @@ let startMusicPlaying = false;
 let audioGestureReceived = false;
 let startMusicLastAttempt = -1000;
 let startMusicRetryInterval = 1200;
+let audioFadeTasks = [];
+let audioFadeDuration = 900;
 let musicStarted = false;
 let countdownActive = false;
 let countdownStart = -1000;
@@ -112,7 +114,7 @@ let chartHoldNotes = [];
 let chartNoteSpawnIndex = 0;
 let chartObstacleSpawnIndex = 0;
 let chartHoldSpawnIndex = 0;
-let denseNoteStartTime = 130;
+let denseNoteStartTime = 134;
 let obstacleStartTime = 45;
 let obstacleInterval = 12.0;
 let obstacleNoteMinGap = 0.9;
@@ -216,11 +218,11 @@ function onYouTubeIframeAPIReady() {
   startMusicPlayer = new YT.Player('start-music-player', {
     width: 1,
     height: 1,
-    videoId: '0y6QX4jAD04',
+    videoId: 'BxqhlMzSJnE',
     playerVars: {
       controls: 0,
       loop: 1,
-      playlist: '0y6QX4jAD04',
+      playlist: 'BxqhlMzSJnE',
       playsinline: 1
     },
     events: {
@@ -967,13 +969,10 @@ function playStartMusic() {
   if (!isStartMusicScreenActive() || !startMusicReady || !startMusicPlayer || startMusicPlaying) return;
   if (!audioGestureReceived) return;
   if (millis() - startMusicLastAttempt < startMusicRetryInterval) return;
+  if (endingMusicReady && endingMusicPlayer && isAudioFading(endingMusicPlayer)) return;
 
   startMusicLastAttempt = millis();
   stopEndingMusic();
-  if (endingMusicReady && endingMusicPlayer) {
-    endingMusicPlayer.mute();
-    endingMusicPlayer.setVolume(0);
-  }
   startMusicPlayer.seekTo(0, true);
   startMusicPlayer.unMute();
   startMusicPlayer.setVolume(70);
@@ -987,8 +986,11 @@ function isStartMusicScreenActive() {
 function stopStartMusic() {
   if (!startMusicReady || !startMusicPlayer) return;
 
-  startMusicPlayer.pauseVideo();
-  startMusicPlayer.seekTo(0, true);
+  fadeOutYoutubePlayer(startMusicPlayer, 70, audioFadeDuration, function () {
+    startMusicPlayer.pauseVideo();
+    startMusicPlayer.seekTo(0, true);
+    startMusicPlayer.setVolume(70);
+  });
   startMusicPlaying = false;
   startMusicLastAttempt = -1000;
 }
@@ -996,8 +998,7 @@ function stopStartMusic() {
 function restartGame() {
   if (!youtubeReady) return;
 
-  stopEndingMusic();
-  stopStartMusic();
+  fadeOutPreviousMusicBeforeGame();
   youtubePlayer.setVolume(100);
   youtubePlayer.seekTo(0, true);
   youtubePlayer.playVideo();
@@ -1293,12 +1294,12 @@ function shouldSkipLateHold(time, index) {
 
 function getLateNoteChanceScale(time) {
   if (time < 145) return 1;
-  return 0.45;
+  return 0.35;
 }
 
 function getLateHoimiBoost(time) {
   if (time < 145) return 0;
-  return 0.06;
+  return 0.08;
 }
 
 function findSeparatedObstacleTime(baseTime) {
@@ -1418,6 +1419,7 @@ function getShortRedChance(time) {
 }
 
 function draw() {
+  updateAudioFades();
   checkEnding();
   updateGameOverMusicFade();
   playGameOverMusic();
@@ -1883,10 +1885,14 @@ function triggerEnding() {
   endingRankingText = createRankingText();
 
   if (youtubeReady && youtubePlayer) {
-    youtubePlayer.pauseVideo();
+    fadeOutYoutubePlayer(youtubePlayer, 100, audioFadeDuration, function () {
+      youtubePlayer.pauseVideo();
+      youtubePlayer.setVolume(100);
+      playEndingMusic();
+    });
+  } else {
+    playEndingMusic();
   }
-
-  playEndingMusic();
 }
 
 function playEndingMusic() {
@@ -1903,11 +1909,87 @@ function stopEndingMusic() {
   endingMusicAllowed = false;
   if (!endingMusicReady || !endingMusicPlayer) return;
 
-  endingMusicPlayer.mute();
-  endingMusicPlayer.setVolume(0);
-  endingMusicPlayer.stopVideo();
-  endingMusicPlayer.pauseVideo();
-  endingMusicPlayer.seekTo(0, true);
+  fadeOutYoutubePlayer(endingMusicPlayer, 100, audioFadeDuration, function () {
+    endingMusicPlayer.mute();
+    endingMusicPlayer.setVolume(0);
+    endingMusicPlayer.stopVideo();
+    endingMusicPlayer.pauseVideo();
+    endingMusicPlayer.seekTo(0, true);
+  });
+}
+
+function fadeOutPreviousMusicBeforeGame() {
+  stopEndingMusic();
+  stopStartMusic();
+}
+
+function fadeOutYoutubePlayer(player, fromVolume, duration, onComplete) {
+  if (!player) return;
+
+  cancelAudioFade(player);
+  let startVolume = getYoutubePlayerVolume(player, fromVolume);
+  let state = getYoutubePlayerState(player);
+  if (state !== null && state !== YT.PlayerState.PLAYING && state !== YT.PlayerState.BUFFERING) {
+    if (onComplete) onComplete();
+    return;
+  }
+
+  audioFadeTasks.push({
+    player: player,
+    fromVolume: startVolume,
+    duration: duration,
+    startedAt: millis(),
+    onComplete: onComplete
+  });
+}
+
+function updateAudioFades() {
+  for (let i = audioFadeTasks.length - 1; i >= 0; i--) {
+    let task = audioFadeTasks[i];
+    let progress = constrain((millis() - task.startedAt) / task.duration, 0, 1);
+    let volume = floor(task.fromVolume * (1 - progress));
+
+    try {
+      task.player.setVolume(volume);
+    } catch (error) {}
+
+    if (progress >= 1) {
+      audioFadeTasks.splice(i, 1);
+      try {
+        task.player.setVolume(0);
+      } catch (error) {}
+      if (task.onComplete) task.onComplete();
+    }
+  }
+}
+
+function cancelAudioFade(player) {
+  audioFadeTasks = audioFadeTasks.filter(function (task) {
+    return task.player !== player;
+  });
+}
+
+function isAudioFading(player) {
+  return audioFadeTasks.some(function (task) {
+    return task.player === player;
+  });
+}
+
+function getYoutubePlayerVolume(player, fallbackVolume) {
+  try {
+    let volume = player.getVolume();
+    if (typeof volume === 'number') return volume;
+  } catch (error) {}
+
+  return fallbackVolume;
+}
+
+function getYoutubePlayerState(player) {
+  try {
+    return player.getPlayerState();
+  } catch (error) {}
+
+  return null;
 }
 
 function calculateFinalScore() {

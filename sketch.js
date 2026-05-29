@@ -39,6 +39,9 @@ let endingMusicReady = false;
 let endingMusicAllowed = false;
 let startMusicReady = false;
 let startMusicPlaying = false;
+let audioGestureReceived = false;
+let startMusicLastAttempt = -1000;
+let startMusicRetryInterval = 1200;
 let musicStarted = false;
 let countdownActive = false;
 let countdownStart = -1000;
@@ -83,6 +86,9 @@ let gameOverTextSpeed = 95;
 let gameOverTypedCount = 0;
 let gameOverScore = 0;
 let gameOverScoreText = '';
+let gameOverSfxRequested = false;
+let gameOverSfxLastAttempt = -1000;
+let gameOverSfxRetryInterval = 1200;
 let ending = false;
 let endingStart = -1000;
 let endingScoreText = '';
@@ -92,6 +98,8 @@ let rankingTypedCount = 0;
 let rankingEntries = [];
 let rankingStorageKey = 'dqRhythmRankingV2';
 let oldRankingStorageKeys = ['dqRhythmRanking'];
+let rankingApiPath = '/api/ranking';
+let rankingSyncInFlight = false;
 let songStartMillis = 0;
 let songBpm = 150;
 let songOffset = 0.7;
@@ -165,6 +173,12 @@ function onYouTubeIframeAPIReady() {
     events: {
       onReady: function () {
         gameoverSfxReady = true;
+        playGameOverMusic();
+      },
+      onStateChange: function (event) {
+        if (event.data === YT.PlayerState.PLAYING) {
+          gameOverSfxRequested = false;
+        }
       }
     }
   });
@@ -205,11 +219,21 @@ function onYouTubeIframeAPIReady() {
     videoId: '0y6QX4jAD04',
     playerVars: {
       controls: 0,
+      loop: 1,
+      playlist: '0y6QX4jAD04',
       playsinline: 1
     },
     events: {
       onReady: function () {
         startMusicReady = true;
+        playStartMusic();
+      },
+      onStateChange: function (event) {
+        startMusicPlaying = event.data === YT.PlayerState.PLAYING;
+        if (event.data === YT.PlayerState.ENDED && isStartMusicScreenActive()) {
+          startMusicPlayer.seekTo(0, true);
+          startMusicPlayer.playVideo();
+        }
       }
     }
   });
@@ -408,6 +432,8 @@ function setupNameInput() {
 }
 
 function keyPressed() {
+  noteAudioGesture();
+
   if (nameScreenActive) {
     if (keyCode === LEFT_ARROW) {
       startNameCursorHold(-1, 0, 'ArrowLeft');
@@ -488,6 +514,8 @@ function keyPressed() {
 }
 
 function mousePressed() {
+  noteAudioGesture();
+
   if (nameScreenActive) {
     handleNameScreenClick();
     return;
@@ -526,6 +554,12 @@ function mousePressed() {
     playClickSound();
     returnToStartMenu();
   }
+}
+
+function noteAudioGesture() {
+  audioGestureReceived = true;
+  playStartMusic();
+  playGameOverMusic();
 }
 
 function keyReleased() {
@@ -899,6 +933,7 @@ function resetGameStateForMenu() {
   gameOverTypedCount = 0;
   gameOverScore = 0;
   gameOverScoreText = '';
+  gameOverSfxRequested = false;
   ending = false;
   endingMusicAllowed = false;
   endingStart = -1000;
@@ -929,17 +964,24 @@ function resetGameStateForMenu() {
 }
 
 function playStartMusic() {
-  if ((!startMenuActive && !settingsScreenActive) || !startMusicReady || !startMusicPlayer || startMusicPlaying) return;
+  if (!isStartMusicScreenActive() || !startMusicReady || !startMusicPlayer || startMusicPlaying) return;
+  if (!audioGestureReceived) return;
+  if (millis() - startMusicLastAttempt < startMusicRetryInterval) return;
 
+  startMusicLastAttempt = millis();
   stopEndingMusic();
   if (endingMusicReady && endingMusicPlayer) {
     endingMusicPlayer.mute();
     endingMusicPlayer.setVolume(0);
   }
   startMusicPlayer.seekTo(0, true);
+  startMusicPlayer.unMute();
   startMusicPlayer.setVolume(70);
   startMusicPlayer.playVideo();
-  startMusicPlaying = true;
+}
+
+function isStartMusicScreenActive() {
+  return startMenuActive || settingsScreenActive || nameScreenActive;
 }
 
 function stopStartMusic() {
@@ -948,6 +990,7 @@ function stopStartMusic() {
   startMusicPlayer.pauseVideo();
   startMusicPlayer.seekTo(0, true);
   startMusicPlaying = false;
+  startMusicLastAttempt = -1000;
 }
 
 function restartGame() {
@@ -981,6 +1024,7 @@ function restartGame() {
   gameOverTypedCount = 0;
   gameOverScore = 0;
   gameOverScoreText = '';
+  gameOverSfxRequested = false;
   ending = false;
   endingMusicAllowed = false;
   endingStart = -1000;
@@ -1376,6 +1420,7 @@ function getShortRedChance(time) {
 function draw() {
   checkEnding();
   updateGameOverMusicFade();
+  playGameOverMusic();
   trimEffectPools();
 
   let shakeAge = millis() - screenShakeStart;
@@ -1876,10 +1921,12 @@ function loadRankingEntries() {
       localStorage.removeItem(oldKey);
     }
     let savedRanking = localStorage.getItem(rankingStorageKey);
-    rankingEntries = savedRanking ? JSON.parse(savedRanking) : [];
+    rankingEntries = savedRanking ? cleanRankingEntries(JSON.parse(savedRanking)) : [];
   } catch (error) {
     rankingEntries = [];
   }
+
+  syncRankingEntriesFromServer();
 }
 
 function saveRankingEntries() {
@@ -1893,11 +1940,79 @@ function registerRankingScore(name, score) {
     name: name || 'ゆうしゃ',
     score: score
   });
-  rankingEntries.sort(function (a, b) {
-    return b.score - a.score;
-  });
-  rankingEntries = rankingEntries.slice(0, 5);
+  rankingEntries = cleanRankingEntries(rankingEntries);
   saveRankingEntries();
+  postRankingScoreToServer(name, score);
+}
+
+function cleanRankingEntries(entries) {
+  if (!Array.isArray(entries)) return [];
+
+  return entries
+    .filter(function (entry) {
+      return entry && typeof entry === 'object';
+    })
+    .map(function (entry) {
+      return {
+        name: String(entry.name || 'ゆうしゃ').slice(0, 4),
+        score: max(0, floor(Number(entry.score) || 0))
+      };
+    })
+    .sort(function (a, b) {
+      return b.score - a.score;
+    })
+    .slice(0, 5);
+}
+
+function applyServerRanking(entries) {
+  rankingEntries = cleanRankingEntries(entries);
+  saveRankingEntries();
+  if (ending) {
+    endingRankingText = createRankingText();
+  }
+}
+
+function syncRankingEntriesFromServer() {
+  if (rankingSyncInFlight || !window.fetch || location.protocol === 'file:') return;
+
+  rankingSyncInFlight = true;
+  fetch(rankingApiPath, {
+    cache: 'no-store'
+  })
+    .then(function (response) {
+      if (!response.ok) throw new Error('ranking fetch failed');
+      return response.json();
+    })
+    .then(function (entries) {
+      applyServerRanking(entries);
+    })
+    .catch(function () {})
+    .finally(function () {
+      rankingSyncInFlight = false;
+    });
+}
+
+function postRankingScoreToServer(name, score) {
+  if (!window.fetch || location.protocol === 'file:') return;
+
+  fetch(rankingApiPath, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      name: name || 'ゆうしゃ',
+      score: score
+    })
+  })
+    .then(function (response) {
+      if (!response.ok) throw new Error('ranking post failed');
+      return response.json();
+    })
+    .then(function (entries) {
+      applyServerRanking(entries);
+    })
+    .catch(function () {});
 }
 
 function createRankingText() {
@@ -2063,6 +2178,7 @@ function triggerGameOver() {
   gameOverTypedCount = 0;
   gameOverScore = calculateFinalScore();
   gameOverScoreText = 'SCORE : ' + gameOverScore.toString().padStart(7, '0');
+  registerRankingScore(playerName, gameOverScore);
   musicStarted = false;
   notes = [];
   obstacleNotes = [];
@@ -2074,10 +2190,21 @@ function triggerGameOver() {
     youtubePlayer.setVolume(100);
   }
 
-  if (gameoverSfxReady && gameoverSfxPlayer) {
-    gameoverSfxPlayer.seekTo(0, true);
-    gameoverSfxPlayer.playVideo();
-  }
+  gameOverSfxRequested = true;
+  gameOverSfxLastAttempt = -1000;
+  playGameOverMusic();
+}
+
+function playGameOverMusic() {
+  if (!gameOver || !gameOverSfxRequested || !gameoverSfxReady || !gameoverSfxPlayer) return;
+  if (!audioGestureReceived) return;
+  if (millis() - gameOverSfxLastAttempt < gameOverSfxRetryInterval) return;
+
+  gameOverSfxLastAttempt = millis();
+  gameoverSfxPlayer.seekTo(0, true);
+  gameoverSfxPlayer.unMute();
+  gameoverSfxPlayer.setVolume(100);
+  gameoverSfxPlayer.playVideo();
 }
 
 function updateGameOverMusicFade() {
